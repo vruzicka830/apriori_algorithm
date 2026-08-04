@@ -1,0 +1,71 @@
+import numpy as np
+import itertools
+
+def prune(k_minus_one_above_threshold: dict,k: int) -> list:
+    """Generates and prunes candidate k-itemsets."""
+    # convert itemset to tuple for memory purposes and to signal immutability
+    sorted_itemsets = sorted([sorted(itemset) for itemset in k_minus_one_above_threshold.keys()])
+    candidates = []
+
+    for i in range(len(sorted_itemsets)):
+        for j in range(i+1, len(sorted_itemsets)):
+            if sorted_itemsets[i][:k-2] == sorted_itemsets[j][:k-2]:
+                candidate = frozenset(sorted_itemsets[i]).union(frozenset(sorted_itemsets[j]))
+                possible_subsets = [frozenset(s) for s in itertools.combinations(candidate,k-1)]
+                if all(subset in k_minus_one_above_threshold for subset in possible_subsets):
+                    candidates.append(candidate)
+
+    return candidates
+
+def apriori(basket_data_matrix: np.ndarray, min_support_threshold: int) -> dict:
+    """Finds itemsets with support greater than threshold using the Apriori algorithm."""
+    m,n = basket_data_matrix.shape
+    # Ensure matrix is strictly boolean to optimize later bitwise operations
+    basket_data_matrix = basket_data_matrix.astype(bool)
+
+    # Find valid one-itemsets here since don't need to prune
+    one_supports = np.sum(basket_data_matrix, axis=0)
+    above_threshold = {
+        frozenset([i]): support 
+        for i, support in enumerate(one_supports) 
+        if support >= min_support_threshold
+    }
+    valid_one_itemsets = [list(k)[0] for k in above_threshold.keys()]
+
+    # Also find valid two-itemsets here since all combos of valid one-itemsets are candidates (i.e., again, don't
+    # need to prune)
+    two_above_threshold = {}
+    for item1,item2 in itertools.combinations(valid_one_itemsets,2):
+        # Convert bool back to int for dot product
+        support = np.dot(basket_data_matrix[:, item1].astype(int), basket_data_matrix[:, item2].astype(int))
+        if support >= min_support_threshold:
+            two_above_threshold[frozenset([item1, item2])] = support
+
+    above_threshold.update(two_above_threshold)
+
+    k=3
+    k_minus_one_above_threshold = two_above_threshold
+    while k_minus_one_above_threshold: # Apriori algorithm
+        candidates = prune(k_minus_one_above_threshold, k)
+
+        k_minus_one_above_threshold = {}
+        for candidate in candidates:
+            columns = list(candidate)
+            support = basket_data_matrix[:, columns].all(axis=1).sum()
+            if support >= min_support_threshold:
+                k_minus_one_above_threshold[candidate] = support
+
+        above_threshold.update(k_minus_one_above_threshold)
+        k+=1
+
+    return above_threshold
+
+if __name__ == "__main__":
+    np.random.seed(43)
+    mat = np.random.randint(0,2,size=(100,10))
+    
+    above_threshold = apriori(mat, 20)
+    
+    print("FREQUENT ITEMSETS (by column index):")
+    for itemset, support in above_threshold.items():
+        print(f"Items {sorted(itemset)}: Support = {support}")
