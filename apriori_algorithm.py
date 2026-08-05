@@ -60,6 +60,51 @@ def apriori(basket_data_matrix: np.ndarray, min_support_threshold: int) -> dict:
 
     return above_threshold
 
+def is_strong(above_threshold: dict, m: int, min_conf_thresh: float) -> list:
+    """Finds strong rules, pruning on the anti-monotonicity of confidence in the consequent."""
+    rules = []
+    for itemset, support in above_threshold.items():
+        if len(itemset) < 2:
+            continue
+
+        one_above_conf_thresh = {}
+        for consequent in itemset:
+            conf = support / above_threshold[itemset - frozenset([consequent])]
+            if conf >= min_conf_thresh:
+                one_above_conf_thresh[frozenset([consequent])] = conf
+
+        above_conf_thresh = one_above_conf_thresh
+        
+        two_above_conf_thresh = {}
+        for cons1,cons2 in itertools.combinations(one_above_conf_thresh.keys(),2):
+            consequent = cons1.union(cons2)
+            conf = support / above_threshold[itemset - consequent]
+            if conf >= min_conf_thresh:
+                two_above_conf_thresh[consequent] = conf
+        
+        above_conf_thresh.update(two_above_conf_thresh)
+        
+        k=3
+        k_minus_one_above_conf_thresh = two_above_conf_thresh
+        while k_minus_one_above_conf_thresh: 
+            candidates = prune(k_minus_one_above_conf_thresh, k)
+        
+            k_minus_one_above_conf_thresh = {}
+            for candidate in candidates:
+                conf = support / above_threshold[itemset - candidate]
+                if conf >= min_conf_thresh:
+                    k_minus_one_above_conf_thresh[candidate] = conf
+        
+            above_conf_thresh.update(k_minus_one_above_conf_thresh)
+            k+=1
+
+        rules.extend(
+            (itemset - consequent, consequent, support, conf, conf / (above_threshold[consequent] / m))
+            for consequent, conf in above_conf_thresh.items()
+        )
+
+    return rules
+
 if __name__ == "__main__":
     np.random.seed(43)
     mat = np.random.randint(0,2,size=(100,10))
@@ -69,3 +114,9 @@ if __name__ == "__main__":
     print("FREQUENT ITEMSETS (by column index):")
     for itemset, support in above_threshold.items():
         print(f"Items {sorted(itemset)}: Support = {support}")
+
+    rules = is_strong(above_threshold, mat.shape[0], 0.6)
+
+    print("\nSTRONG RULES (by column index):")
+    for antecedent, consequent, support, conf, lift in rules:
+        print(f"{sorted(antecedent)} -> {sorted(consequent)}: Support = {support}, Confidence = {conf:.2f}, Lift = {lift:.2f}")
