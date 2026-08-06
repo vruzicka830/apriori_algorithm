@@ -1,5 +1,7 @@
 import numpy as np
 import itertools
+import scipy.sparse as sp
+from functools import reduce
 
 def prune(k_minus_one_above_threshold: dict,k: int) -> list:
     """Generates and prunes candidate k-itemsets."""
@@ -17,8 +19,68 @@ def prune(k_minus_one_above_threshold: dict,k: int) -> list:
 
     return candidates
 
-def apriori(basket_data_matrix: np.ndarray, min_support_threshold: int) -> dict:
-    """Finds itemsets with support greater than threshold using the Apriori algorithm."""
+def _apriori_sparse(basket_data_matrix: sp.spmatrix, min_support_threshold: int) -> dict:
+    """apriori() for matrices too large to hold densely.
+    Support becomes an intersection size. CSC (compressed sparse column) already stores, per
+    column, the sorted row indices where that column is nonzero 
+    (the TID lists); so support(itemset) is just the size of the
+    intersection of its items' TID lists.
+    """
+    # Ensure matrix is strictly boolean and canonical (sorted, no duplicate/explicit-zero
+    # entries) so indptr differences and index arrays are exact, sorted TID-lists.
+    basket_data_matrix = basket_data_matrix.tocsc().astype(bool)
+    basket_data_matrix.sum_duplicates()
+    basket_data_matrix.eliminate_zeros()
+    basket_data_matrix.sort_indices()
+    indptr, indices = basket_data_matrix.indptr, basket_data_matrix.indices
+
+    def rows(item):
+        """TID(transaction ID) list. Find all rows with a 1 in column item."""
+        return indices[indptr[item]:indptr[item + 1]]
+
+    # Find valid one-itemsets here since don't need to prune
+    above_threshold = {
+        frozenset([i]): indptr[i + 1] - indptr[i]
+        for i in range(basket_data_matrix.shape[1])
+        if indptr[i + 1] - indptr[i] >= min_support_threshold
+    }
+    valid_one_itemsets = [list(k)[0] for k in above_threshold.keys()]
+
+    # Also find valid two-itemsets here since all combos of valid one-itemsets are candidates (i.e., again, don't
+    # need to prune)
+    two_above_threshold = {}
+    for item1, item2 in itertools.combinations(valid_one_itemsets, 2):
+        support = np.intersect1d(rows(item1), rows(item2), assume_unique=True).size
+        if support >= min_support_threshold:
+            two_above_threshold[frozenset([item1, item2])] = support
+
+    above_threshold.update(two_above_threshold)
+
+    k = 3
+    k_minus_one_above_threshold = two_above_threshold
+    while k_minus_one_above_threshold: # Apriori algorithm
+        candidates = prune(k_minus_one_above_threshold, k)
+
+        k_minus_one_above_threshold = {}
+        for candidate in candidates:
+            support = reduce(
+                lambda rows_a, rows_b: np.intersect1d(rows_a, rows_b, assume_unique=True),
+                (rows(item) for item in candidate),
+            ).size
+            if support >= min_support_threshold:
+                k_minus_one_above_threshold[candidate] = support
+
+        above_threshold.update(k_minus_one_above_threshold)
+        k += 1
+
+    return above_threshold
+
+def apriori(basket_data_matrix, min_support_threshold: int) -> dict:
+    """Finds itemsets with support greater than threshold using the Apriori algorithm.
+    Accepts dense (m, n) ndarray or a scipy.sparse matrix"""
+    if sp.issparse(basket_data_matrix):
+        return _apriori_sparse(basket_data_matrix, min_support_threshold)
+
     m,n = basket_data_matrix.shape
     # Ensure matrix is strictly boolean to optimize later bitwise operations
     basket_data_matrix = basket_data_matrix.astype(bool)
@@ -61,7 +123,7 @@ def apriori(basket_data_matrix: np.ndarray, min_support_threshold: int) -> dict:
     return above_threshold
 
 def is_strong(above_threshold: dict, m: int, min_conf_thresh: float) -> list:
-    """Finds strong rules, pruning on the anti-monotonicity of confidence in the consequent."""
+    """Finds strong rules."""
     rules = []
     for itemset, support in above_threshold.items():
         if len(itemset) < 2:
@@ -76,17 +138,18 @@ def is_strong(above_threshold: dict, m: int, min_conf_thresh: float) -> list:
         above_conf_thresh = one_above_conf_thresh
         
         two_above_conf_thresh = {}
-        for cons1,cons2 in itertools.combinations(one_above_conf_thresh.keys(),2):
-            consequent = cons1.union(cons2)
-            conf = support / above_threshold[itemset - consequent]
-            if conf >= min_conf_thresh:
-                two_above_conf_thresh[consequent] = conf
+        if len(itemset) > 2: # antecedent must stay non-empty
+            for cons1,cons2 in itertools.combinations(one_above_conf_thresh.keys(),2):
+                consequent = cons1.union(cons2)
+                conf = support / above_threshold[itemset - consequent]
+                if conf >= min_conf_thresh:
+                    two_above_conf_thresh[consequent] = conf
         
         above_conf_thresh.update(two_above_conf_thresh)
         
         k=3
         k_minus_one_above_conf_thresh = two_above_conf_thresh
-        while k_minus_one_above_conf_thresh: 
+        while k_minus_one_above_conf_thresh and k < len(itemset): # antecedent must stay non-empty
             candidates = prune(k_minus_one_above_conf_thresh, k)
         
             k_minus_one_above_conf_thresh = {}
